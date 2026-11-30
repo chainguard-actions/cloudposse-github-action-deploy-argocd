@@ -326,18 +326,18 @@ runs:
       if: ${{ inputs.operation == 'deploy' }}
       shell: bash
       env:
-        TMP_DIR: ${{ steps.config.outputs.tmp }}
+        CONFIG_TMP: ${{ steps.config.outputs.tmp }}
       run: |
-        mkdir -p "$TMP_DIR/manifests"
+        mkdir -p "$CONFIG_TMP/manifests"
 
     - name: Helmfile render
       if: ${{ inputs.toolchain == 'helmfile' && inputs.operation == 'deploy' }}
       shell: bash
       run: |
-        extra_args=()
+        helmfile_args=()
         if [ -n "$HELMFILE_ARGS" ]; then
-          printf '%s' "$HELMFILE_ARGS" | xargs -r true >/dev/null
-          while IFS= read -r -d '' t; do extra_args+=("$t"); done \
+          printf '%s' "$HELMFILE_ARGS" | xargs -r true >/dev/null   # fails on an unmatched quote
+          while IFS= read -r -d '' t; do helmfile_args+=("$t"); done \
             < <(printf '%s' "$HELMFILE_ARGS" | xargs -r sh -c 'printf "%s\0" "$@"' sh)
         fi
         helmfile --namespace "$NAMESPACE" \
@@ -346,7 +346,7 @@ runs:
           --state-values-file "$(pwd)/platform.yaml" \
           template \
           --args="$KUBE_VERSION_ARG" \
-          "${extra_args[@]}" > "$TMP_DIR/manifests/resources.yaml"
+          "${helmfile_args[@]}" > "$CONFIG_TMP/manifests/resources.yaml"
       env:
         IMAGE_NAME: ${{ inputs.image }}
         IMAGE_TAG: ${{ inputs.image-tag }}
@@ -355,7 +355,7 @@ runs:
         CHART_PATH: ${{ inputs.path }}
         KUBE_VERSION_ARG: ${{ steps.arguments.outputs.kube_version }}
         HELMFILE_ARGS: ${{ inputs.helmfile-args }}
-        TMP_DIR: ${{ steps.config.outputs.tmp }}
+        CONFIG_TMP: ${{ steps.config.outputs.tmp }}
         
     - name: Build Helm Dependencies
       if: ${{ inputs.toolchain == 'helm' && inputs.operation == 'deploy' && inputs.helm-dependency-build == 'true'}}
@@ -369,16 +369,14 @@ runs:
       if: ${{ inputs.toolchain == 'helm' && inputs.operation == 'deploy' }}
       shell: bash
       run: |
-        values_args=()
         IFS=', ' read -r -a array <<< "$VALUES_FILE"
-        for element in "${array[@]}"; do
-          [ -n "$element" ] && values_args+=(--values "$element")
-        done
+        values_args=()
+        for element in "${array[@]}"; do values_args+=(--values "$element"); done
 
-        extra_args=()
+        helm_args=()
         if [ -n "$HELM_ARGS" ]; then
-          printf '%s' "$HELM_ARGS" | xargs -r true >/dev/null
-          while IFS= read -r -d '' t; do extra_args+=("$t"); done \
+          printf '%s' "$HELM_ARGS" | xargs -r true >/dev/null   # fails on an unmatched quote
+          while IFS= read -r -d '' t; do helm_args+=("$t"); done \
             < <(printf '%s' "$HELM_ARGS" | xargs -r sh -c 'printf "%s\0" "$@"' sh)
         fi
 
@@ -393,9 +391,9 @@ runs:
           --set ingress.default.hosts.example=test \
           --values "$(pwd)/platform.yaml" \
           "${values_args[@]}" \
-          "${extra_args[@]}" \
+          "${helm_args[@]}" \
           ${KUBE_VERSION_ARG:+"$KUBE_VERSION_ARG"} \
-        > "$TMP_DIR/manifests/resources.yaml"
+        > "$CONFIG_TMP/manifests/resources.yaml"
       env:
         IMAGE_NAME: ${{ inputs.image }}
         IMAGE_TAG: ${{ inputs.image-tag }}
@@ -406,20 +404,20 @@ runs:
         NAMESPACE: ${{ inputs.namespace }}
         HELM_ARGS: ${{ inputs.helm-args }}
         KUBE_VERSION_ARG: ${{ steps.arguments.outputs.kube_version }}
-        TMP_DIR: ${{ steps.config.outputs.tmp }}
+        CONFIG_TMP: ${{ steps.config.outputs.tmp }}
 
     - name: Get Webapp
       if: ${{ inputs.operation == 'deploy' }}
       id: result
       shell: bash
       env:
-        TMP_DIR: ${{ steps.config.outputs.tmp }}
+        CONFIG_TMP: ${{ steps.config.outputs.tmp }}
       run: |-
         WEBAPP_URL=$( \
           yq -N eval-all '[.metadata.annotations["outputs.platform.cloudposse.com/webapp-url"] | select(. != null)] | .[0]' \
-            "$TMP_DIR/manifests/resources.yaml" \
+            "$CONFIG_TMP/manifests/resources.yaml" \
         )
-        safe=$(printf '%s' "${WEBAPP_URL}" | tr -d '\n\r')
+        safe=$(printf '%s' "$WEBAPP_URL" | tr -d '\n\r')
         echo "webapp_url=${safe}" >> "$GITHUB_OUTPUT"
 
     - name: Deplicated Ref
@@ -465,10 +463,6 @@ runs:
         DEST_REF: ${{ steps.destination.outputs.ref }}
         OPERATION: ${{ inputs.operation }}
         CONFIG_PATH: ${{ steps.config.outputs.path }}
-        REPOSITORY: ${{ github.repository }}
-        COMMIT_SHA: ${{ github.sha }}
-        RUN_ID: ${{ github.run_id }}
-        RUN_ATTEMPT: ${{ github.run_attempt }}
       with:
         max_attempts: ${{ inputs.commit-retry-count }}
         timeout_seconds: ${{ inputs.commit-timeout }}
@@ -507,7 +501,7 @@ runs:
           
           git add -A
           git status
-          git diff-index --quiet HEAD || git commit -m "Deploy $REPOSITORY SHA $COMMIT_SHA RUN $RUN_ID ATEMPT $RUN_ATTEMPT"
+          git diff-index --quiet HEAD || git commit -m "Deploy $GITHUB_REPOSITORY SHA $GITHUB_SHA RUN $GITHUB_RUN_ID ATEMPT $GITHUB_RUN_ATTEMPT"
           git push origin "$DEST_REF"
 
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -519,15 +513,15 @@ runs:
       if: ${{ inputs.synchronously == 'true' && inputs.operation == 'deploy' }}
       shell: bash
       env:
-        COMMIT_STATUS_TOKEN: ${{ inputs.commit-status-github-token }}
-        PAT_TOKEN: ${{ inputs.github-pat }}
+        GITHUB_PAT: ${{ inputs.github-pat }}
+        COMMIT_STATUS_GITHUB_TOKEN: ${{ inputs.commit-status-github-token }}
       run: |-
-        if [ -z "$COMMIT_STATUS_TOKEN" ]; then
-          safe=$(printf '%s' "$PAT_TOKEN" | tr -d '\n\r')
+        if [ -z "$COMMIT_STATUS_GITHUB_TOKEN" ]; then
+          safe=$(printf '%s' "$GITHUB_PAT" | tr -d '\n\r')
         else
-          safe=$(printf '%s' "$COMMIT_STATUS_TOKEN" | tr -d '\n\r')
+          safe=$(printf '%s' "$COMMIT_STATUS_GITHUB_TOKEN" | tr -d '\n\r')
         fi
-        echo "token=$safe" >> "$GITHUB_OUTPUT"
+        echo "token=${safe}" >> "$GITHUB_OUTPUT"
 
     - uses: chainguard-actions/cloudposse-github-action-wait-commit-status@d79004d759deec3eddf1107ecfaf6f5ba5a12386 # v0.2.2
       if: ${{ inputs.synchronously == 'true' && inputs.operation == 'deploy' }}
