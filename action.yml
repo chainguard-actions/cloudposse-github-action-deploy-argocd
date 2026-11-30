@@ -323,9 +323,9 @@ runs:
       if: ${{ inputs.operation == 'deploy' }}
       shell: bash
       env:
-        CONFIG_TMP: ${{ steps.config.outputs.tmp }}
+        TMP_DIR: ${{ steps.config.outputs.tmp }}
       run: |
-        mkdir -p "$CONFIG_TMP/manifests"
+        mkdir -p "$TMP_DIR/manifests"
 
     - name: Helmfile render
       if: ${{ inputs.toolchain == 'helmfile' && inputs.operation == 'deploy' }}
@@ -343,7 +343,7 @@ runs:
           --state-values-file "$(pwd)/platform.yaml" \
           template \
           --args="$KUBE_VERSION_ARG" \
-          "${extra_args[@]}" > "$CONFIG_TMP/manifests/resources.yaml"
+          "${extra_args[@]}" > "$TMP_DIR/manifests/resources.yaml"
       env:
         IMAGE_NAME: ${{ inputs.image }}
         IMAGE_TAG: ${{ inputs.image-tag }}
@@ -352,7 +352,7 @@ runs:
         CHART_PATH: ${{ inputs.path }}
         KUBE_VERSION_ARG: ${{ steps.arguments.outputs.kube_version }}
         HELMFILE_ARGS: ${{ inputs.helmfile-args }}
-        CONFIG_TMP: ${{ steps.config.outputs.tmp }}
+        TMP_DIR: ${{ steps.config.outputs.tmp }}
         
     - name: Build Helm Dependencies
       if: ${{ inputs.toolchain == 'helm' && inputs.operation == 'deploy' && inputs.helm-dependency-build == 'true'}}
@@ -366,36 +366,33 @@ runs:
       if: ${{ inputs.toolchain == 'helm' && inputs.operation == 'deploy' }}
       shell: bash
       run: |
-        array=()
-        if [ -n "$VALUES_FILE" ]; then
-          IFS=', ' read -r -a array <<< "$VALUES_FILE"
-        fi
+        IFS=', ' read -r -a array <<< "$VALUES_FILE"
         values_args=()
         for element in "${array[@]}"; do
-          if [ -n "$element" ]; then values_args+=(--values "$element"); fi
+          [ -n "$element" ] && values_args+=(--values "$element")
         done
 
-        helm_args=()
+        extra_args=()
         if [ -n "$HELM_ARGS" ]; then
           printf '%s' "$HELM_ARGS" | xargs -r true >/dev/null
-          while IFS= read -r -d '' t; do helm_args+=("$t"); done \
+          while IFS= read -r -d '' t; do extra_args+=("$t"); done \
             < <(printf '%s' "$HELM_ARGS" | xargs -r sh -c 'printf "%s\0" "$@"' sh)
         fi
-
+        
         helm template "$APPLICATION" "$CHART_PATH" \
-          --set image.repository="$IMAGE_NAME" \
-          --set global.image.repository="$IMAGE_NAME" \
-          --set image.tag="$IMAGE_TAG" \
-          --set global.image.tag="$IMAGE_TAG" \
-          --set environment="$ENVIRONMENT" \
+          --set "image.repository=$IMAGE_NAME" \
+          --set "global.image.repository=$IMAGE_NAME" \
+          --set "image.tag=$IMAGE_TAG" \
+          --set "global.image.tag=$IMAGE_TAG" \
+          --set "environment=$ENVIRONMENT" \
           --create-namespace=true \
           --namespace "$NAMESPACE" \
           --set ingress.default.hosts.example=test \
           --values "$(pwd)/platform.yaml" \
           "${values_args[@]}" \
-          "${helm_args[@]}" \
+          "${extra_args[@]}" \
           ${KUBE_VERSION_ARG:+"$KUBE_VERSION_ARG"} \
-        > "$CONFIG_TMP/manifests/resources.yaml"
+        > "$TMP_DIR/manifests/resources.yaml"
       env:
         IMAGE_NAME: ${{ inputs.image }}
         IMAGE_TAG: ${{ inputs.image-tag }}
@@ -406,20 +403,20 @@ runs:
         NAMESPACE: ${{ inputs.namespace }}
         HELM_ARGS: ${{ inputs.helm-args }}
         KUBE_VERSION_ARG: ${{ steps.arguments.outputs.kube_version }}
-        CONFIG_TMP: ${{ steps.config.outputs.tmp }}
+        TMP_DIR: ${{ steps.config.outputs.tmp }}
 
     - name: Get Webapp
       if: ${{ inputs.operation == 'deploy' }}
       id: result
       shell: bash
       env:
-        CONFIG_TMP: ${{ steps.config.outputs.tmp }}
+        TMP_DIR: ${{ steps.config.outputs.tmp }}
       run: |-
         WEBAPP_URL=$( \
           yq -N eval-all '[.metadata.annotations["outputs.platform.cloudposse.com/webapp-url"] | select(. != null)] | .[0]' \
-            "$CONFIG_TMP/manifests/resources.yaml" \
+            "$TMP_DIR/manifests/resources.yaml" \
         )
-        safe_webapp_url=$(printf '%s' "${WEBAPP_URL}" | tr -d '\n\r')
+        safe_webapp_url=$(printf '%s' "$WEBAPP_URL" | tr -d '\n\r')
         echo "webapp_url=${safe_webapp_url}" >> "$GITHUB_OUTPUT"
 
     - name: Deplicated Ref
@@ -452,14 +449,14 @@ runs:
       uses: chainguard-actions/nick-fields-retry@bbf16f7f3fafa65d33645663c4f31becd0078797 # v4
       id: git
       env:
-        DEST_DIR_NAME: ${{ steps.destination_dir.outputs.name }}
+        DEST_DIR: ${{ steps.destination_dir.outputs.name }}
         DEST_REF: ${{ steps.destination.outputs.ref }}
-        DEPLOY_OPERATION: ${{ inputs.operation }}
+        OPERATION: ${{ inputs.operation }}
         CONFIG_PATH: ${{ steps.config.outputs.path }}
-        DEPLOY_REPOSITORY: ${{ github.repository }}
-        DEPLOY_SHA: ${{ github.sha }}
-        DEPLOY_RUN_ID: ${{ github.run_id }}
-        DEPLOY_RUN_ATTEMPT: ${{ github.run_attempt }}
+        REPOSITORY: ${{ github.repository }}
+        COMMIT_SHA: ${{ github.sha }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
       with:
         max_attempts: ${{ inputs.commit-retry-count }}
         timeout_seconds: ${{ inputs.commit-timeout }}
@@ -471,21 +468,21 @@ runs:
           git config --global user.email "bot@example.com"
           git config --global user.name "cloudpossebot"
 
-          pushd "./${DEST_DIR_NAME}"
+          pushd "./$DEST_DIR"
           
-          git reset --hard "origin/${DEST_REF}"
+          git reset --hard "origin/$DEST_REF"
           git pull --rebase
           
           popd
           
-          case "$DEPLOY_OPERATION" in
+          case "$OPERATION" in
         
             deploy)
-              cp -r ./tmp/* "./${DEST_DIR_NAME}/"
+              cp -r ./tmp/* "./$DEST_DIR/"
             ;;
           
             destroy)
-              rm -rf "./${DEST_DIR_NAME}/${CONFIG_PATH}"
+              rm -rf "./$DEST_DIR/$CONFIG_PATH"
             ;;
           
             *)
@@ -494,12 +491,12 @@ runs:
             ;;
           esac          
           
-          pushd "./${DEST_DIR_NAME}"
+          pushd "./$DEST_DIR"
           
           git add -A
           git status
-          git diff-index --quiet HEAD || git commit -m "Deploy ${DEPLOY_REPOSITORY} SHA ${DEPLOY_SHA} RUN ${DEPLOY_RUN_ID} ATEMPT ${DEPLOY_RUN_ATTEMPT}"
-          git push origin "${DEST_REF}"
+          git diff-index --quiet HEAD || git commit -m "Deploy $REPOSITORY SHA $COMMIT_SHA RUN $RUN_ID ATEMPT $RUN_ATTEMPT"
+          git push origin "$DEST_REF"
 
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           
@@ -514,12 +511,11 @@ runs:
         GITHUB_PAT: ${{ inputs.github-pat }}
       run: |-
         if [ -z "$COMMIT_STATUS_TOKEN" ]; then
-          token="$GITHUB_PAT"
+          token=$(printf '%s' "$GITHUB_PAT" | tr -d '\n\r')
         else
-          token="$COMMIT_STATUS_TOKEN"
+          token=$(printf '%s' "$COMMIT_STATUS_TOKEN" | tr -d '\n\r')
         fi
-        safe_token=$(printf '%s' "$token" | tr -d '\n\r')
-        echo "token=${safe_token}" >> "$GITHUB_OUTPUT"
+        echo "token=$token" >> "$GITHUB_OUTPUT"
 
     - uses: chainguard-actions/cloudposse-github-action-wait-commit-status@d79004d759deec3eddf1107ecfaf6f5ba5a12386 # v0.2.2
       if: ${{ inputs.synchronously == 'true' && inputs.operation == 'deploy' }}
